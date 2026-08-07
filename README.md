@@ -18,9 +18,9 @@ Takes a batch of masks (e.g. from a face-detection node over a video) and output
 
 ---
 
-### NTSC-RS Effect
-Applies authentic NTSC/VHS analog video degradation to images or video frames using [ntsc-rs](https://github.com/ntsc-rs/ntsc-rs). Simulates composite signal artifacts: chroma smear, ringing, snow, head-switching glitches, tracking noise, VHS tape-speed modes, and more. The binary downloads automatically on first use. **Windows only.**
-**Category:** `image/effects`
+### Load & Trim Audio
+Loads an audio file from the ComfyUI input folder (with an **Upload** button, like the native Load Audio node) and draws an **interactive waveform right on the node**. Drag the shaded region's edges to set the trim in/out points, drag the middle to slide the whole selection, and hit **Play** to preview just the trimmed region. Double-click the waveform to reset to the full clip. Outputs the sample-accurate trimmed `AUDIO` plus its `duration` in seconds.
+**Category:** `enigmatic`
 
 ---
 
