@@ -122,17 +122,36 @@ function setupWaveform(node) {
     const bar = document.createElement("div");
     bar.style.cssText =
         `display:flex;align-items:center;gap:8px;height:${BAR_H}px;color:${COL.text};font-size:11px;padding-top:4px;`;
+
+    const btnCss =
+        `background:${COL.btn};color:${COL.text};border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px;white-space:nowrap;`;
+    const hoverify = (b) => {
+        b.onmouseenter = () => (b.style.background = COL.btnHover);
+        b.onmouseleave = () => (b.style.background = COL.btn);
+    };
+
+    const uploadBtn = document.createElement("button");
+    uploadBtn.textContent = "⬆ Upload";
+    uploadBtn.style.cssText = btnCss;
+    hoverify(uploadBtn);
+
     const playBtn = document.createElement("button");
     playBtn.textContent = "▶ Play";
-    playBtn.style.cssText =
-        `background:${COL.btn};color:${COL.text};border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px;`;
-    playBtn.onmouseenter = () => (playBtn.style.background = COL.btnHover);
-    playBtn.onmouseleave = () => (playBtn.style.background = COL.btn);
+    playBtn.style.cssText = btnCss;
+    hoverify(playBtn);
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "audio/*";
+    fileInput.style.display = "none";
+
     const readout = document.createElement("span");
     readout.style.cssText = "margin-left:auto;font-variant-numeric:tabular-nums;opacity:0.85;";
+    bar.appendChild(uploadBtn);
     bar.appendChild(playBtn);
     bar.appendChild(readout);
     wrap.appendChild(bar);
+    wrap.appendChild(fileInput);
 
     const widget = node.addDOMWidget("audio_waveform", "waveform", wrap, { serialize: false });
     widget.computeSize = function (width) { return [width, WAVE_H + BAR_H + 6]; };
@@ -297,6 +316,39 @@ function setupWaveform(node) {
         tick();
     }
     playBtn.onclick = (e) => { e.stopPropagation(); state.playing ? stopPlay() : play(); };
+
+    // ── Upload (our own — avoids the crashy native audio uploader) ──────────────
+    uploadBtn.onclick = (e) => { e.stopPropagation(); fileInput.click(); };
+    fileInput.onchange = async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        uploadBtn.textContent = "… uploading";
+        try {
+            const body = new FormData();
+            body.append("image", file, file.name);   // ComfyUI's generic input uploader
+            body.append("type", "input");
+            body.append("overwrite", "true");
+            const resp = await api.fetchApi("/upload/image", { method: "POST", body });
+            if (resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json();
+            const path = data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
+            if (fileW) {
+                fileW.options = fileW.options || {};
+                fileW.options.values = fileW.options.values || [];
+                if (!fileW.options.values.includes(path)) fileW.options.values.push(path);
+                fileW.value = path;
+                fileW.callback?.(path);   // triggers loadFile via our wrapper
+            }
+            node.setDirtyCanvas(true, true);
+        } catch (err) {
+            state.error = "Upload failed: " + err;
+            console.warn("[enigmatic.audioTrim] upload failed:", err);
+            draw();
+        } finally {
+            uploadBtn.textContent = "⬆ Upload";
+            fileInput.value = "";
+        }
+    };
 
     // ── Load / decode ────────────────────────────────────────────────────────────
     async function loadFile(value) {

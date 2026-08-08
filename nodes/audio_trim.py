@@ -13,9 +13,43 @@ import hashlib
 import os
 
 import torch
-import torchaudio
 
 import folder_paths
+
+
+def _load_audio(path):
+    """Decode an audio/video file to (waveform[channels, samples], sample_rate).
+
+    Prefers ComfyUI core's PyAV-based loader. torchaudio.load is deliberately
+    avoided: on torchaudio 2.9+ it routes through the optional `torchcodec`
+    backend, which isn't installed in many portable builds and raises ImportError.
+    """
+    try:
+        from comfy_extras.nodes_audio import load as _core_load
+        return _core_load(path)
+    except Exception:
+        pass
+
+    # Fallback: decode with PyAV directly (same approach core uses).
+    import av
+    with av.open(path) as af:
+        if not af.streams.audio:
+            raise ValueError("No audio stream found in the file.")
+        stream = af.streams.audio[0]
+        sr = stream.codec_context.sample_rate
+        n_channels = stream.channels
+        frames = []
+        for frame in af.decode(streams=stream.index):
+            buf = torch.from_numpy(frame.to_ndarray())
+            if buf.shape[0] != n_channels:
+                buf = buf.view(-1, n_channels).t()
+            frames.append(buf)
+        if not frames:
+            raise ValueError("No audio frames decoded.")
+        wav = torch.cat(frames, dim=1)
+        if not wav.is_floating_point():
+            wav = wav.to(torch.float32) / float(torch.iinfo(wav.dtype).max)
+        return wav, sr
 
 
 def _audio_files():
@@ -37,9 +71,14 @@ class LoadTrimAudio:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                # audio_upload:True makes the ComfyUI frontend attach its
-                # upload button to this combo, same as the native Load Audio.
-                "audio": (_audio_files(), {"audio_upload": True}),
+                # Plain combo of files in the input folder. Uploading is handled
+                # by our own button in web/audio_trim.js — the native audio_upload
+                # widget crashes on custom node names (it expects a whitelisted
+                # companion preview widget that only core audio nodes get).
+                "audio": (_audio_files(), {
+                    "tooltip": "Pick an audio/video file from ComfyUI's input folder, "
+                               "or use the Upload button on the waveform.",
+                }),
                 "start_time": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 86400.0, "step": 0.001,
                     "tooltip": "Trim start in seconds. Drag the left handle on the waveform to set this.",
@@ -59,7 +98,7 @@ class LoadTrimAudio:
 
     def load_and_trim(self, audio, start_time, end_time):
         audio_path = folder_paths.get_annotated_filepath(audio)
-        waveform, sample_rate = torchaudio.load(audio_path)  # [channels, samples]
+        waveform, sample_rate = _load_audio(audio_path)  # [channels, samples]
 
         total_samples = waveform.shape[-1]
 
