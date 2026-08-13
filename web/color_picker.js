@@ -33,11 +33,21 @@ const THEMES = [
 
 // ─── Redraw ───────────────────────────────────────────────────────────────────
 
+function markDirty() {
+    // Newer LiteGraph (ComfyUI frontend ≥ ~1.4x) exposes canvas.setDirty(fg, bg);
+    // older builds used canvas.setDirtyCanvas(fg, bg). Call whichever exists so the
+    // background canvas — where GROUP frames are drawn — actually repaints.
+    const c = app.canvas;
+    if (c && typeof c.setDirty === "function")            c.setDirty(true, true);
+    else if (c && typeof c.setDirtyCanvas === "function") c.setDirtyCanvas(true, true);
+    else { try { app.graph.setDirtyCanvas(true, true); } catch (_) {} }
+}
+
 function redraw() {
-    try { app.canvas.setDirtyCanvas(true, true); } catch (_) {}
+    try { markDirty(); } catch (_) {}
     try { app.graph.change(); } catch (_) {}
     requestAnimationFrame(() => {
-        try { app.canvas.setDirtyCanvas(true, true); } catch (_) {}
+        try { markDirty(); } catch (_) {}
     });
 }
 
@@ -141,15 +151,11 @@ function showCustomColorDialog(title, fields, onApply, onReset) {
 
 // ─── Theme picker dialog ──────────────────────────────────────────────────────
 
-function showThemeDialog(nodes, group) {
-    const hasNodes = nodes.length > 0;
-    const hasGroup = !!group;
-    if (!hasNodes && !hasGroup) return;
-
-    // Default to "nodes" when nodes are selected so we don't accidentally recolor
-    // a group just because it happens to contain the selected nodes.
-    // The user can switch to "Nodes + Group" explicitly if they want both.
-    let mode = hasNodes ? "nodes" : "group";
+function showThemeDialog(nodes, groups) {
+    groups = Array.isArray(groups) ? groups : (groups ? [groups] : []);
+    const hasNodes  = nodes.length  > 0;
+    const hasGroups = groups.length > 0;
+    if (!hasNodes && !hasGroups) return;
 
     openDialog(dialog => {
         dialog.style.cssText =
@@ -163,43 +169,8 @@ function showThemeDialog(nodes, group) {
         titleEl.style.cssText = "font-weight:600;font-size:15px;color:#fff;margin-bottom:12px;";
         dialog.appendChild(titleEl);
 
-        // ── Mode picker (only shown when both nodes and group are present) ──
-        let modeButtons = {};
-        if (hasNodes && hasGroup) {
-            const modeRow = document.createElement("div");
-            modeRow.style.cssText =
-                "display:flex;gap:6px;margin-bottom:14px;background:#0e0e1e;" +
-                "border:1px solid #2a2a4a;border-radius:8px;padding:4px;";
-
-            const modeDefs = [
-                ["nodes", `Nodes (${nodes.length})`],
-                ["group", "Group"],
-                ["both",  "Nodes + Group"],
-            ];
-
-            const activateMode = (m) => {
-                mode = m;
-                Object.entries(modeButtons).forEach(([k, btn]) => {
-                    btn.style.background = k === m ? "#3a3acc" : "transparent";
-                    btn.style.color      = k === m ? "#fff"    : "#888";
-                });
-                refreshGrid();
-            };
-
-            modeDefs.forEach(([m, label]) => {
-                const btn = document.createElement("button");
-                btn.textContent = label;
-                btn.style.cssText =
-                    "flex:1;padding:5px 8px;border:none;border-radius:5px;cursor:pointer;" +
-                    "font-size:12px;font-weight:500;transition:background 0.12s,color 0.12s;" +
-                    `background:${m === mode ? "#3a3acc" : "transparent"};` +
-                    `color:${m === mode ? "#fff" : "#888"};`;
-                btn.onclick = () => activateMode(m);
-                modeRow.appendChild(btn);
-                modeButtons[m] = btn;
-            });
-            dialog.appendChild(modeRow);
-        }
+        // No mode picker: a picked theme simply recolors whatever is selected —
+        // nodes get the header/body colors, groups get the group color.
 
         // ── Theme grid ──
         const grid = document.createElement("div");
@@ -219,7 +190,7 @@ function showThemeDialog(nodes, group) {
             const swatches = document.createElement("div");
             swatches.style.cssText = "display:flex;gap:2px;flex-shrink:0;";
 
-            if (mode !== "group") {
+            if (hasNodes) {
                 const nodePreview = document.createElement("div");
                 nodePreview.style.cssText = "width:18px;height:30px;border-radius:3px;overflow:hidden;border:1px solid #3a3a5a;display:flex;flex-direction:column;";
                 const hdrEl  = document.createElement("div"); hdrEl.style.cssText  = `background:${theme.header};height:9px;`;
@@ -228,10 +199,9 @@ function showThemeDialog(nodes, group) {
                 swatches.appendChild(nodePreview);
             }
 
-            if (mode !== "nodes") {
-                const gColor = mode === "both" ? theme.groupColor : theme.header;
+            if (hasGroups) {
                 const groupSwatch = document.createElement("div");
-                groupSwatch.style.cssText = `width:10px;height:30px;border-radius:3px;background:${gColor};border:1px solid #3a3a5a;flex-shrink:0;`;
+                groupSwatch.style.cssText = `width:10px;height:30px;border-radius:3px;background:${theme.groupColor};border:1px solid #3a3a5a;flex-shrink:0;`;
                 swatches.appendChild(groupSwatch);
             }
 
@@ -240,22 +210,14 @@ function showThemeDialog(nodes, group) {
 
             card.append(swatches, nameEl);
             card.addEventListener("click", () => {
-                if (mode !== "group" && hasNodes) {
-                    nodes.forEach(n => { n.color = theme.header; n.bgcolor = theme.body; });
-                }
-                if (mode !== "nodes" && hasGroup) {
-                    group.color = mode === "both" ? theme.groupColor : theme.header;
-                }
+                if (hasNodes)  nodes.forEach(n => { n.color = theme.header; n.bgcolor = theme.body; });
+                if (hasGroups) groups.forEach(g => { g.color = theme.groupColor; });
                 closeDialog(); redraw();
             });
             return card;
         }
 
-        function refreshGrid() {
-            grid.innerHTML = "";
-            THEMES.forEach(theme => grid.appendChild(buildCard(theme)));
-        }
-        refreshGrid();
+        THEMES.forEach(theme => grid.appendChild(buildCard(theme)));
 
         // ── Bottom row ──
         const hr = document.createElement("div");
@@ -269,18 +231,33 @@ function showThemeDialog(nodes, group) {
         customBtn.style.cssText = "padding:6px 14px;background:transparent;border:1px solid #555;color:#aaa;border-radius:6px;cursor:pointer;font-size:12px;";
         customBtn.onclick = () => {
             closeDialog();
-            if (mode !== "group" && hasNodes) {
+            const groupLabel = groups.length > 1 ? `Group Color (${groups.length} groups)` : "Group Color";
+            if (hasNodes && hasGroups) {
+                showCustomColorDialog("Nodes + Group Color",
+                    [{ label: "Node Header", value: nodes[0].color },
+                     { label: "Node Body",   value: nodes[0].bgcolor },
+                     { label: "Group",       value: groups[0].color }],
+                    ([color, bgcolor, gcolor]) => {
+                        nodes.forEach(n => { n.color = color; n.bgcolor = bgcolor; });
+                        groups.forEach(g => { g.color = gcolor; });
+                    },
+                    () => {
+                        nodes.forEach(n => { delete n.color; delete n.bgcolor; });
+                        groups.forEach(g => { delete g.color; });
+                    }
+                );
+            } else if (hasNodes) {
                 showCustomColorDialog(
                     nodes.length === 1 ? "Node Color" : `Node Color (${nodes.length} nodes)`,
                     [{ label: "Header", value: nodes[0].color }, { label: "Body", value: nodes[0].bgcolor }],
                     ([color, bgcolor]) => nodes.forEach(n => { n.color = color; n.bgcolor = bgcolor; }),
                     () => nodes.forEach(n => { delete n.color; delete n.bgcolor; })
                 );
-            } else if (hasGroup) {
-                showCustomColorDialog("Group Color",
-                    [{ label: "Color", value: group.color }],
-                    ([color]) => { group.color = color; },
-                    () => { delete group.color; }
+            } else if (hasGroups) {
+                showCustomColorDialog(groupLabel,
+                    [{ label: "Color", value: groups[0].color }],
+                    ([color]) => { groups.forEach(g => { g.color = color; }); },
+                    () => { groups.forEach(g => { delete g.color; }); }
                 );
             }
         };
@@ -350,13 +327,16 @@ function getSelNodes() {
 // falls back to the single selected_group for backward compat with direct clicks.
 function getSelGroups() {
     const LGraphGroup = window.LiteGraph?.LGraphGroup;
+    const out = new Set();
     const items = app.canvas?.selectedItems;
     if (items && LGraphGroup) {
-        const groups = [...items].filter(i => i instanceof LGraphGroup);
-        if (groups.length > 0) return groups;
+        for (const i of items) if (i instanceof LGraphGroup) out.add(i);
     }
     const g = app.canvas?.selected_group;
-    return g ? [g] : [];
+    if (g) out.add(g);
+    // extra fallback: any group flagged selected
+    (app.graph?._groups ?? []).forEach(gr => { if (gr.selected) out.add(gr); });
+    return [...out];
 }
 
 // ─── Floating toolbar ─────────────────────────────────────────────────────────
@@ -428,9 +408,7 @@ function buildToolbar() {
         e.stopPropagation();
         const nodes  = snapNodes.length  > 0 ? snapNodes  : getSelNodes();
         const groups = snapGroups.length > 0 ? snapGroups : getSelGroups();
-        // Pass only the first group to the theme dialog — coloring multiple groups at once
-        // isn't needed here since each group has a single color field.
-        showThemeDialog(nodes, groups[0] ?? null);
+        showThemeDialog(nodes, groups);
     });
     toolbar.appendChild(colorBtn);
 
