@@ -86,8 +86,10 @@ function setupWaveform(node) {
         buffer: null,     // decoded AudioBuffer (for playback)
         loading: false,
         error: null,
-        drag: null,       // "start" | "end" | "region" | null
+        drag: null,       // "start" | "end" | "region" | "scrub" | null
         dragOffset: 0,
+        scrubT: 0,        // playhead position (seconds) for I/O in-out
+        hovered: false,
         audioCtx: null,
         source: null,
         playStart: 0,     // audioCtx.currentTime when playback began
@@ -110,13 +112,20 @@ function setupWaveform(node) {
     const setEnd = (v) => { if (endW) { endW.value = clampT(v); endW.callback?.(endW.value); } };
     const clampT = (v) => Math.max(0, Math.min(state.duration || 0, Math.round(v * 1000) / 1000));
 
+    // ── playhead / in-out helpers ──
+    const setScrub = (t) => { state.scrubT = clampT(t); };
+    const setIn  = () => { setStart(state.scrubT); if (end() <= start()) setEnd(state.duration); draw(); };
+    const setOut = () => { setEnd(state.scrubT);   if (start() >= end()) setStart(0);            draw(); };
+
     // ── DOM ──────────────────────────────────────────────────────────────────
     const wrap = document.createElement("div");
     wrap.style.cssText =
         "position:relative;width:100%;box-sizing:border-box;font-family:system-ui,sans-serif;";
 
     const canvas = document.createElement("canvas");
-    canvas.style.cssText = `display:block;width:100%;height:${WAVE_H}px;border-radius:6px;cursor:pointer;`;
+    canvas.style.cssText = `display:block;width:100%;height:${WAVE_H}px;border-radius:6px;cursor:pointer;outline:none;`;
+    canvas.title = "Click to place the playhead, then: I / O set in-out · ← → nudge (Shift = bigger) · Space play · drag the edges to trim";
+    canvas.tabIndex = 0;   // focusable so keyboard shortcuts work after a click
     wrap.appendChild(canvas);
 
     const bar = document.createElement("div");
@@ -142,7 +151,7 @@ function setupWaveform(node) {
 
     const fileInput = document.createElement("input");
     fileInput.type = "file";
-    fileInput.accept = "audio/*";
+    fileInput.accept = "audio/*,video/*";
     fileInput.style.display = "none";
 
     const readout = document.createElement("span");
@@ -206,15 +215,18 @@ function setupWaveform(node) {
         ctx.fillRect(selX0 - 3, mid - 12, 6, 24);
         ctx.fillRect(selX1 - 3, mid - 12, 6, 24);
 
-        // playhead
+        // playhead — live position while playing, otherwise the scrub position
+        let phT;
         if (state.playing) {
-            const t = state.playFrom + (state.audioCtx.currentTime - state.playStart);
-            const px = t * sx;
-            ctx.fillStyle = COL.playhead;
-            ctx.fillRect(px - 1, 0, 2, H);
+            phT = state.playFrom + (state.audioCtx.currentTime - state.playStart);
+            state.scrubT = phT;
+        } else {
+            phT = state.scrubT || 0;
         }
+        ctx.fillStyle = COL.playhead;
+        ctx.fillRect(phT * sx - 1, 0, 2, H);
 
-        readout.textContent = `${fmtTime(start())} – ${fmtTime(end())}  (${fmtTime(end() - start())})`;
+        readout.textContent = `⏱ ${fmtTime(phT)}  ·  ${fmtTime(start())} – ${fmtTime(end())}`;
 
         function message(msg) {
             ctx.fillStyle = COL.text;
@@ -249,10 +261,12 @@ function setupWaveform(node) {
     canvas.addEventListener("mousedown", (e) => {
         if (!state.duration) return;
         e.stopPropagation();
+        canvas.focus();            // focus so I/O + arrow shortcuts work
+        stopPlay();
         const hit = edgeHit(e.clientX);
-        state.drag = hit || "start";
-        if (hit === "region") state.dragOffset = xToTime(e.clientX) - start();
-        else if (!hit) setStart(xToTime(e.clientX));
+        if (hit === "start" || hit === "end") { state.drag = hit; setScrub(hit === "start" ? start() : end()); }
+        else if (hit === "region") { state.drag = "region"; state.dragOffset = xToTime(e.clientX) - start(); }
+        else { state.drag = "scrub"; setScrub(xToTime(e.clientX)); }
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
         draw();
@@ -260,14 +274,13 @@ function setupWaveform(node) {
     function onMove(e) {
         if (!state.drag) return;
         const t = xToTime(e.clientX);
-        if (state.drag === "start") setStart(Math.min(t, end() - 0.01));
-        else if (state.drag === "end") setEnd(Math.max(t, start() + 0.01));
+        if (state.drag === "start") { const v = Math.min(t, end() - 0.01); setStart(v); setScrub(v); }
+        else if (state.drag === "end") { const v = Math.max(t, start() + 0.01); setEnd(v); setScrub(v); }
         else if (state.drag === "region") {
             const len = end() - start();
-            let ns = t - state.dragOffset;
-            ns = Math.max(0, Math.min(state.duration - len, ns));
-            setStart(ns); setEnd(ns + len);
-        }
+            let ns = Math.max(0, Math.min(state.duration - len, t - state.dragOffset));
+            setStart(ns); setEnd(ns + len); setScrub(ns);
+        } else if (state.drag === "scrub") { setScrub(t); }
         node.setDirtyCanvas(true, true);
         draw();
     }
@@ -318,9 +331,7 @@ function setupWaveform(node) {
     playBtn.onclick = (e) => { e.stopPropagation(); state.playing ? stopPlay() : play(); };
 
     // ── Upload (our own — avoids the crashy native audio uploader) ──────────────
-    uploadBtn.onclick = (e) => { e.stopPropagation(); fileInput.click(); };
-    fileInput.onchange = async () => {
-        const file = fileInput.files && fileInput.files[0];
+    async function uploadFile(file) {
         if (!file) return;
         uploadBtn.textContent = "… uploading";
         try {
@@ -348,7 +359,20 @@ function setupWaveform(node) {
             uploadBtn.textContent = "⬆ Upload";
             fileInput.value = "";
         }
-    };
+    }
+    uploadBtn.onclick = (e) => { e.stopPropagation(); fileInput.click(); };
+    fileInput.onchange = () => uploadFile(fileInput.files && fileInput.files[0]);
+
+    // ── drag & drop an audio (or video) file straight onto the node ──
+    const dropHi = (on) => { wrap.style.outline = on ? "2px dashed #59d0ff" : ""; wrap.style.outlineOffset = "-2px"; };
+    wrap.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); dropHi(true); }, true);
+    wrap.addEventListener("dragleave", (e) => { e.stopPropagation(); dropHi(false); }, true);
+    wrap.addEventListener("drop", (e) => {
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!f) return;
+        e.preventDefault(); e.stopPropagation(); dropHi(false);
+        uploadFile(f);
+    }, true);
 
     // ── Load / decode ────────────────────────────────────────────────────────────
     async function loadFile(value) {
@@ -369,6 +393,7 @@ function setupWaveform(node) {
             // Default the end handle to the full clip on first load.
             if (!endW.value || endW.value <= 0 || endW.value > state.duration) setEnd(state.duration);
             if (startW.value > state.duration) setStart(0);
+            setScrub(start());
             draw();
         } catch (err) {
             state.loading = false;
@@ -398,6 +423,28 @@ function setupWaveform(node) {
         };
     }
 
+    // ── keyboard shortcuts (only while hovering the node's waveform, or after clicking it) ──
+    wrap.addEventListener("mouseenter", () => { state.hovered = true; });
+    wrap.addEventListener("mouseleave", () => { state.hovered = false; });
+    function onKey(e) {
+        if ((!state.hovered && document.activeElement !== canvas) || !state.duration) return;
+        const tag = e.target && e.target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+            (e.target && e.target.isContentEditable)) return;
+        const step = e.shiftKey ? 0.5 : 0.05;   // seconds
+        let handled = true;
+        switch (e.key) {
+            case "ArrowLeft":  stopPlay(); setScrub(state.scrubT - step); draw(); break;
+            case "ArrowRight": stopPlay(); setScrub(state.scrubT + step); draw(); break;
+            case "i": case "I": setIn(); break;
+            case "o": case "O": setOut(); break;
+            case " ": state.playing ? stopPlay() : play(); break;
+            default: handled = false;
+        }
+        if (handled) { e.preventDefault(); e.stopPropagation(); }
+    }
+    window.addEventListener("keydown", onKey, true);
+
     // Give the node a sensible starting size, then load the current file.
     if (node.size[0] < 340) node.size[0] = 360;
     node.setDirtyCanvas(true, true);
@@ -407,6 +454,7 @@ function setupWaveform(node) {
     const onRemoved = node.onRemoved;
     node.onRemoved = function () {
         stopPlay();
+        window.removeEventListener("keydown", onKey, true);
         try { state.audioCtx?.close(); } catch (_) {}
         return onRemoved ? onRemoved.apply(this, arguments) : undefined;
     };
